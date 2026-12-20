@@ -29,6 +29,7 @@ import {
   DEFAULT_DROP_RADIUS,
   Worldline,
   buildDropRequest,
+  rotateWorldlineSamples,
   interiorDropOptions,
   isInteriorEndpoint,
   WORLDLINE_END,
@@ -93,6 +94,12 @@ export type ViewMode = "third" | "first";
 export interface TestObjectDropOptions extends DropOptions {
   /** Hold a newly integrated line at tau=0 until its caller finishes setup. */
   startPaused?: boolean;
+  /**
+   * Launch azimuth on the disk plane, in radians from +X. Applied by rotating
+   * the integrated worldline, which is exact because the metric is
+   * axisymmetric; see `rotateWorldlineSamples`.
+   */
+  azimuth?: number;
 }
 
 /**
@@ -311,7 +318,11 @@ export function useTestObject(
   const drop = useCallback(
     (preset: DropPresetName, options?: TestObjectDropOptions) => {
       const token = ++dropRequestRef.current;
-      const { startPaused = false, ...requestOptions } = options ?? {};
+      const {
+        startPaused = false,
+        azimuth = 0,
+        ...requestOptions
+      } = options ?? {};
       setStatus("integrating");
       setError(null);
       setWorldline(null);
@@ -356,7 +367,10 @@ export function useTestObject(
         .dropTestObject(request)
         .then(({ samples, audit }) => {
           if (token !== dropRequestRef.current) return;
-          const line = new Worldline(samples, audit);
+          const line = new Worldline(
+            rotateWorldlineSamples(samples, azimuth),
+            audit,
+          );
           setWorldline(line);
           setStatus("ready");
 

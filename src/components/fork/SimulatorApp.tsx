@@ -353,6 +353,19 @@ export const SimulatorApp = ({
   const [editingDrop, setEditingDrop] = useState(true);
   const [dropRadius, setDropRadius] = useState(20);
   const [dropPreset, setDropPreset] = useState<DropPresetName>("radialFall");
+  // Click-to-drop: where on the disk plane the player aimed, and a request
+  // the panel turns into a launch so Retry remembers it like any other drop.
+  const [dropAzimuth, setDropAzimuth] = useState(0);
+  const [clickDrop, setClickDrop] = useState<{
+    r0: number;
+    azimuth: number;
+    id: number;
+  } | null>(null);
+  const handleDropPick = useCallback((radius: number, azimuth: number) => {
+    setDropRadius(radius);
+    setDropAzimuth(azimuth);
+    setClickDrop((prev) => ({ r0: radius, azimuth, id: (prev?.id ?? 0) + 1 }));
+  }, []);
 
   // §1.4: the jet default follows the mass preset — on for M87*, off for
   // Sgr A* and the stellar case — and the user can still override afterwards.
@@ -583,6 +596,8 @@ export const SimulatorApp = ({
               ? dropRadius
               : null
           }
+          previewAzimuth={dropAzimuth}
+          onPick={handleDropPick}
           mass={params.mass}
         />
         <ApsisHandles
@@ -618,6 +633,8 @@ export const SimulatorApp = ({
           onEditingChange={setEditingDrop}
           r0={dropRadius}
           onRadiusChange={setDropRadius}
+          azimuth={dropAzimuth}
+          clickDrop={clickDrop}
           object={testObject}
           isVisible={showUI && !isInfoExpanded}
           massPresetId={massPresetId}
