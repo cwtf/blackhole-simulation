@@ -1,7 +1,14 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import {
+  ArrowDownToDot,
+  ChevronLeft,
+  ChevronRight,
+  Orbit,
+  SlidersHorizontal,
+  Waypoints,
+} from "lucide-react";
 
 import type { DropPresetName } from "@/physics/worldline";
 import { standardOrbitElements } from "@/physics/apsides";
@@ -33,34 +40,43 @@ import { RealObjectCard } from "./RealObjectCard";
  * never share a page.
  */
 
-const PRESETS: { key: DropPresetName; label: string; hint: string }[] = [
-  {
-    key: "circular",
-    label: "Circular orbit",
-    hint: "Circular orbit. Drag its handles to customise the shape and 3D tilt.",
-  },
-  {
-    key: "isco",
-    label: "Edge of stability (ISCO)",
-    hint: "Start at the edge of a stable orbit.",
-  },
-  {
-    key: "eccentric",
-    label: "Stretched orbit",
-    hint: "An elongated orbit that shifts with each lap.",
-  },
-  {
-    key: "radialFall",
-    label: "Drop straight in",
-    hint: "Release from rest and fall toward the black hole.",
-  },
-  // §6.3: an addition, not a replacement — the presets stay.
-  {
-    key: "apsides",
-    label: "Custom orbit (drag points)",
-    hint: "drag the two handles on the disk plane",
-  },
+/**
+ * The four modes a player picks between. `isco` is not a mode of its own: it is
+ * the "Close" distance of an orbit, so it lights the Orbit button.
+ */
+const MODES: {
+  key: DropPresetName;
+  label: string;
+  Icon: typeof Orbit;
+}[] = [
+  { key: "radialFall", label: "Fall in", Icon: ArrowDownToDot },
+  { key: "circular", label: "Orbit", Icon: Orbit },
+  { key: "eccentric", label: "Slingshot", Icon: Waypoints },
+  { key: "apsides", label: "Custom", Icon: SlidersHorizontal },
 ];
+
+const HINTS: Record<DropPresetName, string> = {
+  radialFall: "Released from rest, it falls straight in.",
+  circular: "A steady circular orbit.",
+  isco: "The closest stable orbit. Any nearer and it spirals in.",
+  eccentric: "Swings in close and whips back out, shifting each lap.",
+  apsides:
+    "Drag the handles on the disk to shape the orbit. Drag A or B to tilt it.",
+  custom: "",
+};
+
+/** Distance shortcuts, in M. "Close" on an orbit means the ISCO itself. */
+const DISTANCES = [
+  { label: "Close", r0: 8 },
+  { label: "Mid", r0: 20 },
+  { label: "Far", r0: 60 },
+] as const;
+
+/** The camera's zoom ceiling (useCamera's MAX_ZOOM). */
+const MAX_FIT_ZOOM = 50;
+
+const isOrbitMode = (preset: DropPresetName) =>
+  preset === "circular" || preset === "isco";
 
 const SMALL_SCREEN_QUERY = "(max-width: 767px)";
 
@@ -82,7 +98,16 @@ export function TestObjectPanel({
   editing,
   onEditingChange,
   onRadiusChange: setR0,
+  azimuth = 0,
+  clickDrop = null,
 }: {
+  /** Launch azimuth on the disk plane, set by clicking the scene. */
+  azimuth?: number;
+  /**
+   * A click-to-drop request from the scene. Each new `id` launches once, from
+   * the clicked radius and azimuth.
+   */
+  clickDrop?: { r0: number; azimuth: number; id: number } | null;
   editing: boolean;
   onEditingChange: (editing: boolean) => void;
   r0: number;
@@ -124,28 +149,79 @@ export function TestObjectPanel({
   }, []);
 
   const lastLaunch = useRef<Parameters<UseTestObject["drop"]> | null>(null);
-  const launch = useCallback(() => {
-    if (object.status === "integrating") return;
-    const options =
-      preset === "apsides"
-        ? {
-            r0: object.apsides.apoapsis,
-            rPeri: object.apsides.periapsis,
-            argument: object.apsides.argument,
-            inclination: object.apsides.inclination,
-            ascendingNode: object.apsides.ascendingNode,
-            apsidalRotation: object.apsides.apsidalRotation,
-          }
-        : { r0, tangentialFraction: preset === "eccentric" ? 0.9 : 1 };
-    lastLaunch.current = [preset, options];
-    onEditingChange(false);
-    object.drop(preset, options);
-  }, [object, preset, r0, onEditingChange]);
+
+  // Zoom out (never in) far enough to see the whole orbit. Replaces the old
+  // "Fit orbit in view" button. A straight fall is left alone: it only moves
+  // inward from a point the player could already see.
+  const fitToOrbit = useCallback(
+    (radius: number) => {
+      if (!params || !onParamsChange) return;
+      const zoom = Math.min(MAX_FIT_ZOOM, Math.max(12, radius * 2));
+      if (params.zoom < zoom) onParamsChange({ zoom });
+    },
+    [params, onParamsChange],
+  );
+
+  const launch = useCallback(
+    (aim?: { r0: number; azimuth: number }) => {
+      if (object.status === "integrating") return;
+      const radius = aim?.r0 ?? r0;
+      const options =
+        preset === "apsides"
+          ? {
+              r0: object.apsides.apoapsis,
+              rPeri: object.apsides.periapsis,
+              argument: object.apsides.argument,
+              inclination: object.apsides.inclination,
+              ascendingNode: object.apsides.ascendingNode,
+              apsidalRotation: object.apsides.apsidalRotation,
+            }
+          : {
+              r0: radius,
+              tangentialFraction: preset === "eccentric" ? 0.9 : 1,
+              azimuth: aim?.azimuth ?? azimuth,
+            };
+      lastLaunch.current = [preset, options];
+      onEditingChange(false);
+      object.drop(preset, options);
+      if (preset === "apsides") fitToOrbit(object.apsides.apoapsis);
+      else if (preset === "isco") fitToOrbit(6);
+      else if (preset !== "radialFall") fitToOrbit(radius);
+    },
+    [object, preset, r0, azimuth, onEditingChange, fitToOrbit],
+  );
   const retry = useCallback(() => {
     if (object.status === "integrating" || !lastLaunch.current) return;
     onEditingChange(false);
     object.drop(...lastLaunch.current);
   }, [object, onEditingChange]);
+  const beginAim = useCallback(() => {
+    if (object.status === "integrating") return;
+    object.setView("third");
+    object.setPaused(true);
+    onEditingChange(true);
+  }, [object, onEditingChange]);
+  const chooseMode = (key: DropPresetName) => {
+    onPresetChange(key);
+    if (!editing) beginAim();
+  };
+  const chooseDistance = (label: string, radius: number) => {
+    if (label === "Close" && isOrbitMode(preset)) onPresetChange("isco");
+    else {
+      if (preset === "isco") onPresetChange("circular");
+      setR0(radius);
+    }
+    if (!editing) beginAim();
+  };
+
+  // Click-to-drop: each new request from the scene launches exactly once.
+  const handledClick = useRef(clickDrop?.id ?? 0);
+  useEffect(() => {
+    if (!clickDrop || clickDrop.id === handledClick.current) return;
+    handledClick.current = clickDrop.id;
+    if (editing) launch({ r0: clickDrop.r0, azimuth: clickDrop.azimuth });
+  }, [clickDrop, editing, launch]);
+
   useEffect(() => {
     if (!isVisible) return;
     const onKey = (e: KeyboardEvent) => {
@@ -161,13 +237,18 @@ export function TestObjectPanel({
         )
       )
         return;
+      const key = e.key.toLowerCase();
       if (e.key === "Enter" && editing) {
         e.preventDefault();
         launch();
       }
-      if (e.key.toLowerCase() === "r" && object.worldline) {
+      if (key === "r" && object.worldline) {
         e.preventDefault();
         retry();
+      }
+      if (key === "n" && !editing) {
+        e.preventDefault();
+        beginAim();
       }
       if (e.key === "Escape" && editing) {
         e.preventDefault();
@@ -176,7 +257,15 @@ export function TestObjectPanel({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [isVisible, editing, launch, retry, object.worldline, onEditingChange]);
+  }, [
+    isVisible,
+    editing,
+    launch,
+    retry,
+    beginAim,
+    object.worldline,
+    onEditingChange,
+  ]);
 
   if (!isVisible) return null;
 
@@ -291,125 +380,97 @@ export function TestObjectPanel({
               : ""
         }`}
       >
-        {editing && (
-          <fieldset disabled={status === "integrating"}>
-            <legend className="sr-only">Object setup</legend>
-            <p className="mb-3 text-xs text-white/60">
-              Choose a behaviour, set the distance, then launch.
-            </p>
-            <div
-              className="mb-3 grid grid-cols-3 gap-1"
-              role="group"
-              aria-label="Object behaviour"
-            >
-              {(
-                [
-                  ["radialFall", "Drop straight in"],
-                  ["circular", "Orbit"],
-                  ["apsides", "Custom"],
-                ] as const
-              ).map(([key, label]) => (
-                <button
-                  type="button"
-                  key={key}
-                  aria-pressed={
-                    preset === key ||
-                    (key === "circular" && preset === "eccentric")
-                  }
-                  onClick={() => onPresetChange(key)}
-                  disabled={status === "integrating"}
-                  className="min-h-11 rounded border border-white/15 px-2 text-xs text-white/70 hover:bg-white/10 aria-pressed:border-cyan-300/70 aria-pressed:bg-cyan-300/15 aria-pressed:text-cyan-100 disabled:opacity-40"
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-            <p className="mb-3 text-xs text-white/60">
-              {PRESETS.find((p) => p.key === preset)?.hint}
-            </p>
-            {(preset === "circular" || preset === "apsides") &&
-              onParamsChange && (
-                <button
-                  type="button"
-                  className="mb-3 w-full rounded border border-cyan-300/30 py-2 text-xs text-cyan-100"
-                  onClick={() =>
-                    onParamsChange({
-                      zoom: Math.max(
-                        12,
-                        (preset === "apsides" ? object.apsides.apoapsis : r0) *
-                          2,
-                      ),
-                    })
-                  }
-                >
-                  Fit orbit in view
-                </button>
-              )}
-            {preset !== "isco" && preset !== "apsides" && (
-              <>
-                <label className="mb-1 flex justify-between font-mono text-[8px] uppercase tracking-[0.15em] text-white/40">
-                  <span>Distance</span>
-                  <span className="text-white/70">{r0.toFixed(1)} M</span>
-                </label>
-                <input
-                  type="range"
-                  min={7}
-                  max={300}
-                  step={0.5}
-                  value={r0}
-                  onChange={(e) => setR0(Number(e.target.value))}
-                  className="mb-3 w-full accent-cyan-300"
-                  aria-label="Distance from black hole in units of M"
-                />
-              </>
-            )}
+        <fieldset disabled={status === "integrating"}>
+          <legend className="sr-only">Object setup</legend>
+          <div
+            className="mb-2 grid grid-cols-4 gap-1"
+            role="group"
+            aria-label="Object behaviour"
+          >
+            {MODES.map(({ key, label, Icon }) => (
+              <button
+                type="button"
+                key={key}
+                aria-pressed={
+                  preset === key || (key === "circular" && preset === "isco")
+                }
+                onClick={() => chooseMode(key)}
+                className="flex min-h-14 flex-col items-center justify-center gap-1 rounded border border-white/15 px-1 text-[11px] text-white/70 hover:bg-white/10 aria-pressed:border-cyan-300/70 aria-pressed:bg-cyan-300/15 aria-pressed:text-cyan-100 disabled:opacity-40"
+              >
+                <Icon className="h-4 w-4" aria-hidden="true" />
+                {label}
+              </button>
+            ))}
+          </div>
+          <p className="mb-3 text-xs text-white/60">{HINTS[preset]}</p>
 
-            {preset !== "isco" && preset !== "apsides" && (
-              <div className="mb-3 flex justify-between text-xs text-white/40">
-                <span>Near</span>
-                <span>Far</span>
+          {preset !== "apsides" && (
+            <>
+              <div
+                className="mb-2 grid grid-cols-3 gap-1"
+                role="group"
+                aria-label="Distance"
+              >
+                {DISTANCES.map(({ label, r0: radius }) => (
+                  <button
+                    type="button"
+                    key={label}
+                    aria-pressed={
+                      label === "Close" && isOrbitMode(preset)
+                        ? preset === "isco"
+                        : preset !== "isco" && r0 === radius
+                    }
+                    onClick={() => chooseDistance(label, radius)}
+                    className="min-h-9 rounded border border-white/15 text-xs text-white/70 hover:bg-white/10 aria-pressed:border-cyan-300/70 aria-pressed:bg-cyan-300/15 aria-pressed:text-cyan-100 disabled:opacity-40"
+                  >
+                    {label}
+                  </button>
+                ))}
               </div>
-            )}
-            {preset === "apsides" && (
-              <p className="mb-3 text-xs text-cyan-100/80">
-                Drag apoapsis / periapsis to resize. Drag the major-axis line to
-                turn the orbit. Drag A or B to tilt it in 3D, then launch.
-              </p>
-            )}
+              {preset !== "isco" && (
+                <>
+                  <label className="mb-1 flex justify-between font-mono text-[8px] uppercase tracking-[0.15em] text-white/40">
+                    <span>Distance</span>
+                    <span className="text-white/70">{r0.toFixed(1)} M</span>
+                  </label>
+                  <input
+                    type="range"
+                    min={7}
+                    max={300}
+                    step={0.5}
+                    value={r0}
+                    onChange={(e) => {
+                      setR0(Number(e.target.value));
+                      if (!editing) beginAim();
+                    }}
+                    className="mb-3 w-full accent-cyan-300"
+                    aria-label="Distance from black hole in units of M"
+                  />
+                </>
+              )}
+            </>
+          )}
+          {preset === "apsides" && (
             <details className="mb-3 rounded border border-white/10 p-2">
               <summary className="cursor-pointer text-xs text-white/70">
-                Advanced settings
+                Fine-tune orbit
               </summary>
-              <label className="mt-3 block text-xs text-white/60">
-                Orbit preset
-                <select
-                  aria-label="Drop trajectory preset"
-                  value={preset}
-                  onChange={(e) =>
-                    onPresetChange(e.target.value as DropPresetName)
-                  }
-                  className="my-2 w-full rounded bg-black p-2 text-xs text-white"
-                >
-                  {PRESETS.map((p) => (
-                    <option key={p.key} value={p.key}>
-                      {p.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              {preset === "apsides" && <ApsidesSection object={object} />}
+              <div className="mt-3">
+                <ApsidesSection object={object} />
+              </div>
             </details>
-          </fieldset>
-        )}
-        <div className="sticky bottom-0 z-10 mb-3 flex gap-2 border-t border-white/10 bg-black/95 py-3">
+          )}
+        </fieldset>
+
+        <div className="sticky bottom-0 z-10 mb-2 flex gap-2 border-t border-white/10 bg-black/95 py-3">
           {editing ? (
             <button
               type="button"
-              onClick={launch}
+              onClick={() => launch()}
               disabled={status === "integrating"}
               className="min-h-11 flex-1 rounded bg-cyan-200 px-3 text-sm font-semibold text-black hover:bg-cyan-100 disabled:opacity-40"
             >
-              {status === "integrating" ? "Preparing…" : "Launch object ↵"}
+              {status === "integrating" ? "Preparing…" : "Drop ↵"}
             </button>
           ) : (
             <>
@@ -426,18 +487,10 @@ export function TestObjectPanel({
               <button
                 type="button"
                 disabled={status === "integrating"}
-                onClick={() => {
-                  object.setView("third");
-                  object.setPaused(true);
-                  onEditingChange(true);
-                }}
+                onClick={beginAim}
                 className="min-h-11 flex-1 rounded border border-white/20 px-2 text-xs text-white disabled:opacity-40"
               >
-                {status === "integrating"
-                  ? "Preparing…"
-                  : worldline
-                    ? "Edit setup"
-                    : "Place object"}
+                {status === "integrating" ? "Preparing…" : "New drop"}
               </button>
             </>
           )}
@@ -455,61 +508,88 @@ export function TestObjectPanel({
         </div>
 
         <p className="mb-3 text-[10px] text-white/40">
-          {editing ? "Enter to launch · Esc to cancel" : "Space to pause"}
+          {editing
+            ? preset === "apsides" || preset === "isco"
+              ? "Enter to drop · Esc to cancel"
+              : "Click the disk to drop there · Enter · Esc to cancel"
+            : "R to retry · N for a new drop · Space to pause"}
         </p>
         {error && (
           <p className="mb-2 font-mono text-[8px] text-red-400/80">{error}</p>
         )}
 
-        {readout && (
-          <details className="mb-3">
-            <summary className="cursor-pointer py-2 text-xs text-white/70">
-              Measurements
-            </summary>
-            <dl className="space-y-1 border-t border-white/10 pt-2 font-mono text-[9px]">
-              <Row
-                label="r"
-                value={`${readout.rOverRs.toFixed(3)} r_s · ${formatLength(readout.rKm)}`}
-              />
-              {/* Two clocks, always both: their disagreement is the physics (§1.6). */}
-              <Row
-                label="τ object"
-                value={formatDuration(readout.tauSeconds)}
-              />
-              <Row
-                label="t observer"
-                value={
-                  Number.isFinite(readout.tFarSeconds)
-                    ? formatDuration(readout.tFarSeconds)
-                    : "∞ (never seen)"
-                }
-              />
-              <Row
-                label="v local"
-                value={`${(readout.localVelocity * 100).toFixed(2)}% c`}
-              />
-              <Row
-                label="tidal / m"
-                value={`${readout.tidalG.toExponential(2)} g`}
-              />
-              <Row label="redshift" value={readout.redshift.toFixed(4)} />
-              {worldline && (
-                <Row
-                  label="E/L drift"
-                  value={`${worldline.audit.energyDrift.toExponential(1)} / ${worldline.audit.angularMomentumDrift.toExponential(1)}`}
-                />
-              )}
-            </dl>
-          </details>
+        {readout && !editing && (
+          <dl
+            className="mb-3 grid grid-cols-3 gap-1 text-center"
+            aria-label="Live readout"
+          >
+            <Stat
+              label="Distance"
+              value={`${readout.rOverRs.toFixed(2)} r_s`}
+            />
+            <Stat
+              label="Speed"
+              value={`${(readout.localVelocity * 100).toFixed(1)}% c`}
+            />
+            <Stat
+              label="Tidal pull"
+              value={`${readout.tidalG.toExponential(1)} g`}
+            />
+          </dl>
         )}
 
         {worldline && <SpeedControl object={object} />}
 
         {worldline && <ViewToggle object={object} />}
+
         <details className="mt-3 border-t border-white/10 pt-2">
           <summary className="mb-2 cursor-pointer text-xs text-white/70">
-            Black hole & appearance
+            Science
           </summary>
+          {readout && (
+            <>
+              <h4 className="mb-1 font-mono text-[8px] uppercase tracking-[0.15em] text-white/40">
+                Measurements
+              </h4>
+              <dl className="mb-3 space-y-1 border-b border-white/10 pb-2 font-mono text-[9px]">
+                <Row
+                  label="r"
+                  value={`${readout.rOverRs.toFixed(3)} r_s · ${formatLength(readout.rKm)}`}
+                />
+                {/* Two clocks, always both: their disagreement is the physics (§1.6). */}
+                <Row
+                  label="τ object"
+                  value={formatDuration(readout.tauSeconds)}
+                />
+                <Row
+                  label="t observer"
+                  value={
+                    Number.isFinite(readout.tFarSeconds)
+                      ? formatDuration(readout.tFarSeconds)
+                      : "∞ (never seen)"
+                  }
+                />
+                <Row
+                  label="v local"
+                  value={`${(readout.localVelocity * 100).toFixed(2)}% c`}
+                />
+                <Row
+                  label="tidal / m"
+                  value={`${readout.tidalG.toExponential(2)} g`}
+                />
+                <Row label="redshift" value={readout.redshift.toFixed(4)} />
+                {worldline && (
+                  <Row
+                    label="E/L drift"
+                    value={`${worldline.audit.energyDrift.toExponential(1)} / ${worldline.audit.angularMomentumDrift.toExponential(1)}`}
+                  />
+                )}
+              </dl>
+            </>
+          )}
+          <h4 className="mb-1 font-mono text-[8px] uppercase tracking-[0.15em] text-white/40">
+            Black hole & appearance
+          </h4>
           <select
             value={selection}
             onChange={(e) => handleSelection(e.target.value)}
@@ -590,11 +670,11 @@ export function TestObjectPanel({
           {params && onParamsChange && (
             <PowerControl params={params} onChange={onParamsChange} />
           )}
+          <p className="mt-2 font-mono text-[7px] leading-relaxed text-white/30">
+            Geometric units (G = c = M = 1). Physical scales — km, seconds,
+            kelvin — arrive with the mass presets.
+          </p>
         </details>
-        <p className="mt-2 font-mono text-[7px] leading-relaxed text-white/30">
-          Geometric units (G = c = M = 1). Physical scales — km, seconds, kelvin
-          — arrive with the mass presets.
-        </p>
       </div>
     </div>
   );
@@ -757,6 +837,17 @@ function AngleSlider({
         aria-label={`${label} in degrees`}
       />
     </>
+  );
+}
+
+function Stat({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="rounded border border-white/10 px-1 py-1.5">
+      <dt className="font-mono text-[7px] uppercase tracking-[0.15em] text-white/40">
+        {label}
+      </dt>
+      <dd className="font-mono text-[10px] text-white/85">{value}</dd>
+    </div>
   );
 }
 

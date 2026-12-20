@@ -479,6 +479,26 @@ export function isInteriorEndpoint(radius: number, mass: number): boolean {
 }
 
 /**
+ * Rotate a worldline about the spin axis by `azimuth` radians, in place.
+ *
+ * Exact, not an approximation: the metric does not depend on phi, so a
+ * geodesic rotated in phi is still a geodesic, and the tetrad's coordinate
+ * components (t, r, theta, phi) are unchanged by the shift. This lets the
+ * click-to-drop control launch from wherever the player clicked on the disk
+ * plane while the integrator keeps starting every preset on +X.
+ */
+export function rotateWorldlineSamples(
+  samples: Float32Array,
+  azimuth: number,
+): Float32Array {
+  if (!azimuth) return samples;
+  for (let i = 5; i < samples.length; i += WORLDLINE_STRIDE) {
+    samples[i] = (samples[i] ?? 0) + azimuth;
+  }
+  return samples;
+}
+
+/**
  * Build a drop request from UI state.
  *
  * `innerRadius` defaults to 0, which the Rust side reads as "just outside the

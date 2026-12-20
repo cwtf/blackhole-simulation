@@ -1,8 +1,12 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 
-import { projectToScreen, type CameraState } from "@/physics/camera-projection";
+import {
+  projectToScreen,
+  screenToEquatorial,
+  type CameraState,
+} from "@/physics/camera-projection";
 import type { UseTestObject } from "@/hooks/useTestObject";
 
 /**
@@ -21,18 +25,42 @@ import type { UseTestObject } from "@/hooks/useTestObject";
  * to cross. None of that is special-cased here; it falls out of sampling
  * `t_far` on a worldline whose `t_far` diverges.
  */
+/** A press that moves further than this is a camera drag, not a click. */
+const CLICK_SLOP_PX = 6;
+
+/** Clamp a picked radius into the range the drop controls allow. */
+export function clampDropRadius(
+  radius: number,
+  range: { min: number; max: number },
+): number {
+  // Half-M steps, matching the distance slider.
+  const stepped = Math.round(radius * 2) / 2;
+  return Math.min(range.max, Math.max(range.min, stepped));
+}
+
 export function TestObjectOverlay({
   object,
   mouse,
   zoom,
   mass,
   previewRadius = null,
+  previewAzimuth = 0,
+  pickRange = { min: 7, max: 300 },
+  onPick,
 }: {
   object: UseTestObject;
   mouse: { x: number; y: number };
   zoom: number;
   mass: number;
+  /** Non-null while the player is aiming a drop: where it will launch from. */
   previewRadius?: number | null;
+  previewAzimuth?: number;
+  pickRange?: { min: number; max: number };
+  /**
+   * Click-to-drop. Called with the disk-plane point under a click on the
+   * scene (not a drag), clamped into `pickRange`, while aiming.
+   */
+  onPick?: (radius: number, azimuth: number) => void;
 }) {
   const [size, setSize] = useState({ width: 0, height: 0 });
 
@@ -48,23 +76,128 @@ export function TestObjectOverlay({
     return () => window.removeEventListener("resize", measure);
   }, []);
 
+  const aiming = previewRadius !== null && object.view !== "first";
+  const cam: CameraState = { mouseX: mouse.x, mouseY: mouse.y, zoom };
+  const pick = (
+    target: EventTarget | null,
+    clientX: number,
+    clientY: number,
+  ) => {
+    if (!(target instanceof HTMLCanvasElement)) return null;
+    const rect = target.getBoundingClientRect();
+    const hit = screenToEquatorial(
+      { x: clientX - rect.left, y: clientY - rect.top },
+      cam,
+      rect.width,
+      rect.height,
+    );
+    if (!hit) return null;
+    return {
+      radius: clampDropRadius(hit.radius, pickRange),
+      azimuth: hit.azimuth,
+    };
+  };
+  // The listeners read the latest render's values through a ref, so they are
+  // attached once rather than on every camera move.
+  const pickRef = useRef(pick);
+  pickRef.current = pick;
+  const aimingRef = useRef(aiming);
+  aimingRef.current = aiming;
+  const onPickRef = useRef(onPick);
+  onPickRef.current = onPick;
+
+  const [hover, setHover] = useState<{
+    radius: number;
+    azimuth: number;
+  } | null>(null);
+  useEffect(() => {
+    if (!aiming) {
+      setHover(null);
+      return;
+    }
+    // Pointers currently down, and where the gesture started. A second finger
+    // turns the gesture into a pinch, which must never drop anything.
+    const down = new Set<number>();
+    let start: { x: number; y: number; target: EventTarget | null } | null =
+      null;
+    let multiTouch = false;
+
+    const onDown = (e: PointerEvent) => {
+      down.add(e.pointerId);
+      if (down.size > 1) multiTouch = true;
+      else {
+        multiTouch = false;
+        start = { x: e.clientX, y: e.clientY, target: e.target };
+      }
+    };
+    const onMove = (e: PointerEvent) => {
+      if (e.pointerType !== "mouse") return;
+      setHover(
+        down.size === 0
+          ? pickRef.current(e.target, e.clientX, e.clientY)
+          : null,
+      );
+    };
+    const onUp = (e: PointerEvent) => {
+      down.delete(e.pointerId);
+      const s = start;
+      if (down.size > 0 || !s) return;
+      start = null;
+      if (multiTouch || e.button > 0) return;
+      if (Math.hypot(e.clientX - s.x, e.clientY - s.y) > CLICK_SLOP_PX) return;
+      if (!aimingRef.current || !onPickRef.current) return;
+      const hit = pickRef.current(s.target, e.clientX, e.clientY);
+      if (hit) onPickRef.current(hit.radius, hit.azimuth);
+    };
+    const onCancel = (e: PointerEvent) => {
+      down.delete(e.pointerId);
+      start = null;
+    };
+    const onLeave = () => setHover(null);
+
+    window.addEventListener("pointerdown", onDown);
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+    document.documentElement.addEventListener("pointerleave", onLeave);
+    return () => {
+      window.removeEventListener("pointerdown", onDown);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      document.documentElement.removeEventListener("pointerleave", onLeave);
+    };
+  }, [aiming]);
+
   const { worldline, farTime } = object;
   const preview =
-    previewRadius !== null && object.view !== "first" && size.width > 0 ? (
-      <DropPositionPreview
-        radius={previewRadius}
-        mouse={mouse}
-        zoom={zoom}
-        width={size.width}
-        height={size.height}
-      />
+    aiming && previewRadius !== null && size.width > 0 ? (
+      hover && onPick ? (
+        <DropPositionPreview
+          radius={hover.radius}
+          azimuth={hover.azimuth}
+          label="Click to drop"
+          mouse={mouse}
+          zoom={zoom}
+          width={size.width}
+          height={size.height}
+        />
+      ) : (
+        <DropPositionPreview
+          radius={previewRadius}
+          azimuth={previewAzimuth}
+          mouse={mouse}
+          zoom={zoom}
+          width={size.width}
+          height={size.height}
+        />
+      )
     ) : null;
   if (!worldline || worldline.count === 0 || size.width === 0) return preview;
   // In 1st person the camera *is* the object, so drawing its marker and trail
   // would be drawing the inside of the viewer's own head.
   if (object.view === "first") return null;
 
-  const cam: CameraState = { mouseX: mouse.x, mouseY: mouse.y, zoom };
   const point = worldline.sampleByFarTime(farTime);
   const marker = projectToScreen(
     worldline.toCartesian(point),
@@ -151,22 +284,29 @@ export function TestObjectOverlay({
   );
 }
 
-/** The presets start on +X at phi=0, matching the integrator. */
+/**
+ * The ghost marker for a drop being aimed. The integrator starts every preset
+ * on +X at phi=0; `azimuth` is applied afterwards by rotating the worldline.
+ */
 export function DropPositionPreview({
   radius,
+  azimuth = 0,
+  label = "Launch position",
   mouse,
   zoom,
   width,
   height,
 }: {
   radius: number;
+  azimuth?: number;
+  label?: string;
   mouse: { x: number; y: number };
   zoom: number;
   width: number;
   height: number;
 }) {
   const point = projectToScreen(
-    [radius, 0, 0],
+    [radius * Math.cos(azimuth), 0, radius * Math.sin(azimuth)],
     { mouseX: mouse.x, mouseY: mouse.y, zoom },
     width,
     height,
@@ -203,7 +343,7 @@ export function DropPositionPreview({
             fill="rgb(165,243,252)"
             fontSize={12}
           >
-            Launch position · {radius.toFixed(1)} M
+            {label} · {radius.toFixed(1)} M
           </text>
         </g>
       ) : (
@@ -214,7 +354,7 @@ export function DropPositionPreview({
           fill="rgb(165,243,252)"
           fontSize={12}
         >
-          Launch position off-screen · zoom out or rotate the view
+          Launch position off-screen · click the disk or zoom out
         </text>
       )}
     </svg>
